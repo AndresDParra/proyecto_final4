@@ -1,3 +1,4 @@
+// src/main/kotlin/audio/FFmpegCodec.kt
 package audio
 
 /**
@@ -17,7 +18,9 @@ object FFmpegCodec : Codek {
                 format = "s16le"
             )
         } catch (e: Exception) {
-            throw IllegalStateException("FFmpeg decoding failed: ${e.message}", e)
+            // If FFmpeg fails, use JavaSound for fallback
+            println("FFmpeg decoding failed: ${e.message}, falling back to JavaSound")
+            JavaSoundCodek.decode(data)
         }
     }
 }

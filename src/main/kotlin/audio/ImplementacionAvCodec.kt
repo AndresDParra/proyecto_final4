@@ -1,13 +1,15 @@
+// src/main/kotlin/audio/ImplementacionAvCodec.kt
 package audio
 
 import com.sun.jna.Library
 import com.sun.jna.Native
+import com.sun.jna.Platform
 import com.sun.jna.Pointer
 import com.sun.jna.ptr.IntByReference
 import com.sun.jna.ptr.PointerByReference
 import java.io.File
 
-// ---- libavformat — maneja el archivo/contenedor ----
+// ---- libavformat — handle the files ----
 interface AvFormat : Library {
     fun avformat_open_input(
         ctx: PointerByReference,
@@ -21,7 +23,7 @@ interface AvFormat : Library {
     fun av_read_frame(ctx: Pointer, packet: Pointer): Int
 }
 
-// ---- libavcodec — decodifica los datos ----
+// ---- libavcodec — decodes the data ----
 interface AvCodec : Library {
     fun avcodec_find_decoder(id: Int): Pointer
     fun avcodec_alloc_context3(codec: Pointer): Pointer
@@ -34,7 +36,7 @@ interface AvCodec : Library {
     fun av_packet_unref(pkt: Pointer)
 }
 
-// ---- libavutil — utilidades y estructuras ----
+// ---- libavutil — utility and structure ----
 interface AvUtil : Library {
     fun av_frame_alloc(): Pointer
     fun av_frame_free(frame: PointerByReference)
@@ -51,13 +53,58 @@ interface AvUtil : Library {
 object FFmpegDecoder {
 
     init {
-        System.setProperty("jna.library.path", "/opt/homebrew/lib")
+        // Dynamically set the native library path
+        val nativeLibPath = determineNativeLibraryPath()
+        if (nativeLibPath != null) {
+            System.setProperty("jna.library.path", nativeLibPath)
+        }
     }
 
-    // ✅ Cast explícito en cada load
-    val avFormat: AvFormat by lazy { Native.load("avformat", AvFormat::class.java) as AvFormat }
-    val avCodec: AvCodec by lazy { Native.load("avcodec", AvCodec::class.java) as AvCodec }
-    val avUtil: AvUtil by lazy { Native.load("avutil", AvUtil::class.java) as AvUtil }
+    private fun determineNativeLibraryPath(): String? {
+        return when {
+            Platform.isMac() -> {
+                val homebrewPaths = listOf("/opt/homebrew/lib", "/usr/local/lib")
+                homebrewPaths.find { File("$it/libavformat.dylib").exists() }
+            }
+            Platform.isLinux() -> {
+                val linuxPaths = listOf("/usr/lib", "/usr/local/lib", "/usr/lib/x86_64-linux-gnu")
+                linuxPaths.find { File("$it/libavformat.so").exists() }
+            }
+            Platform.isWindows() -> {
+                val winPaths = listOf("./", "C:/ffmpeg/lib/")
+                winPaths.find { File("$it/avformat.dll").exists() }
+            }
+            else -> null
+        }
+    }
+
+    // Handle possible fails
+    val avFormat: AvFormat? by lazy { 
+        try {
+            Native.load("avformat", AvFormat::class.java)
+        } catch (e: UnsatisfiedLinkError) {
+            println("No se pudo cargar avformat: ${e.message}")
+            null
+        }
+    }
+    
+    val avCodec: AvCodec? by lazy { 
+        try {
+            Native.load("avcodec", AvCodec::class.java)
+        } catch (e: UnsatisfiedLinkError) {
+            println("No se pudo cargar avcodec: ${e.message}")
+            null
+        }
+    }
+    
+    val avUtil: AvUtil? by lazy { 
+        try {
+            Native.load("avutil", AvUtil::class.java)
+        } catch (e: UnsatisfiedLinkError) {
+            println("No se pudo cargar avutil: ${e.message}")
+            null
+        }
+    }
 
     /**
      * Accept compressed bytes (Codek contract), decode through FFmpeg by using a temp file.
@@ -65,54 +112,75 @@ object FFmpegDecoder {
     fun decode(data: ByteArray): ByteArray {
         require(data.isNotEmpty()) { "decode() received empty input." }
 
+        // Verifiy if library is accesible
+        val formatLib = avFormat ?: throw IllegalStateException("FFmpeg libraries not available")
+        val codecLib = avCodec ?: throw IllegalStateException("FFmpeg libraries not available")
+        val utilLib = avUtil ?: throw IllegalStateException("FFmpeg libraries not available")
+
         val tempInput = File.createTempFile("ffmpeg-input-", ".bin")
         return try {
             tempInput.writeBytes(data)
-            decodeFromPath(tempInput.absolutePath)
+            decodeFromPath(tempInput.absolutePath, formatLib, codecLib, utilLib)
         } finally {
             tempInput.delete()
         }
     }
 
-    private fun decodeFromPath(filePath: String): ByteArray {
+    private fun decodeFromPath(
+        filePath: String, 
+        avFormat: AvFormat, 
+        avCodec: AvCodec, 
+        avUtil: AvUtil
+    ): ByteArray {
         val outputBuffer = mutableListOf<Byte>()
 
-        // PASO 1: Abrir el archivo temporal
+        // Open temp file
         val fmtCtxRef = PointerByReference()
-        this.avFormat.avformat_open_input(fmtCtxRef, filePath, null, null)
-        val fmtCtx = fmtCtxRef.value
+        avFormat.avformat_open_input(fmtCtxRef, filePath, null, null)
+        val fmtCtx = fmtCtxRef.value ?: throw RuntimeException("Could not open input")
 
-        // PASO 2: Leer info del stream
-        this.avFormat.avformat_find_stream_info(fmtCtx, null)
+        // Read info from stream
+        avFormat.avformat_find_stream_info(fmtCtx, null)
 
-        // PASO 3: Encontrar el decoder de MP3
-        val codec = this.avCodec.avcodec_find_decoder(86017)
-        val codecCtx = this.avCodec.avcodec_alloc_context3(codec)
-        this.avCodec.avcodec_open2(codecCtx, codec, null)
+        // Find MP3 decoder
+        val codec = avCodec.avcodec_find_decoder(86017) // ID codec for MP3
+        val codecCtx = avCodec.avcodec_alloc_context3(codec)
+        avCodec.avcodec_open2(codecCtx, codec, null)
 
-        // PASO 4: Crear contenedores para los datos
-        val packet = this.avCodec.av_packet_alloc()
-        val frame = this.avUtil.av_frame_alloc()
+        // Create data containers
+        val packet = avCodec.av_packet_alloc()
+        val frame = avUtil.av_frame_alloc()
 
-        // PASO 5: Bucle de decodificación
-        while (this.avFormat.av_read_frame(fmtCtx, packet) >= 0) {
-            this.avCodec.avcodec_send_packet(codecCtx, packet)
+        // Decoding loop
+        var result: Int
+        do {
+            result = avFormat.av_read_frame(fmtCtx, packet)
+            if (result >= 0) {
+                avCodec.avcodec_send_packet(codecCtx, packet)
 
-            while (this.avCodec.avcodec_receive_frame(codecCtx, frame) >= 0) {
-                val size = this.avUtil.av_samples_get_buffer_size(null, 2, 1024, 8, 1)
-                outputBuffer.addAll(ByteArray(size).toList())
-                this.avUtil.av_frame_unref(frame)
+                var frameResult: Int
+                do {
+                    frameResult = avCodec.avcodec_receive_frame(codecCtx, frame)
+                    if (frameResult >= 0) {
+                        val sizeRef = IntByReference()
+                        val size = avUtil.av_samples_get_buffer_size(sizeRef, 2, 1024, 8, 1)
+                        if (size > 0) {
+                            outputBuffer.addAll(ByteArray(size).toList())
+                        }
+                        avUtil.av_frame_unref(frame)
+                    }
+                } while (frameResult >= 0)
+
+                avCodec.av_packet_unref(packet)
             }
+        } while (result >= 0)
 
-            this.avCodec.av_packet_unref(packet)
-        }
-
-        // PASO 6: Limpiar memoria
+        // Clean memory
         val packetRef = PointerByReference(packet)
         val frameRef = PointerByReference(frame)
-        this.avCodec.av_packet_free(packetRef)
-        this.avUtil.av_frame_free(frameRef)
-        this.avFormat.avformat_close_input(fmtCtxRef)
+        avCodec.av_packet_free(packetRef)
+        avUtil.av_frame_free(frameRef)
+        avFormat.avformat_close_input(fmtCtxRef)
 
         return outputBuffer.toByteArray()
     }

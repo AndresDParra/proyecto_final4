@@ -1,3 +1,4 @@
+// src/main/kotlin/audio/CodecFactory.kt
 package audio
 
 /**
@@ -8,9 +9,17 @@ object CodecFactory {
     private val availableCodecs = mutableMapOf<String, Codek>()
 
     init {
-        // Register default codecs
+        // Register default codecs - verificar disponibilidad
         registerCodec("JavaSound", JavaSoundCodek)
-        registerCodec("FFmpeg", FFmpegCodec)
+        
+        // Solo registrar FFmpeg si las bibliotecas están disponibles
+        try {
+            FFmpegDecoder.avFormat // Intentar acceder a la biblioteca
+            registerCodec("FFmpeg", FFmpegCodec)
+            println("FFmpeg codec registrado correctamente")
+        } catch (e: Exception) {
+            println("FFmpeg no disponible: ${e.message}")
+        }
     }
 
     /**
@@ -18,6 +27,7 @@ object CodecFactory {
      */
     fun registerCodec(name: String, codec: Codek) {
         availableCodecs[name] = codec
+        println("Codec registrado: $name")
     }
 
     /**

@@ -1,13 +1,15 @@
+// src/main/kotlin/audio/PcmAudioPlayer.kt
 package audio
 
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
 import javax.sound.sampled.SourceDataLine
+import javax.sound.sampled.FloatControl
 
 /**
- * Minimal PCM player for DecodedAudio (currently s16le).
- * Supports load, play/resume, pause, stop, seek, and playback metrics.
+ * Improved PCM player for DecodedAudio with volume control and better performance.
+ * Supports load, play/resume, pause, stop, seek, volume control and playback metrics.
  */
 class PcmAudioPlayer {
     @Volatile
@@ -27,6 +29,10 @@ class PcmAudioPlayer {
 
     private var line: SourceDataLine? = null
     private var frameSize: Int = 4
+    
+    // Volume controller
+    private var volume: Float = 1.0f
+    private var volumeControl: FloatControl? = null
 
     fun load(audio: DecodedAudio) {
         stop()
@@ -63,11 +69,19 @@ class PcmAudioPlayer {
                 val info = DataLine.Info(SourceDataLine::class.java, format)
                 localLine = AudioSystem.getLine(info) as SourceDataLine
                 localLine.open(format)
+                
+                if (localLine.isControlSupported(FloatControl.Type.MASTER_GAIN)) {
+                    volumeControl = localLine.getControl(FloatControl.Type.MASTER_GAIN) as FloatControl
+                    updateVolume()
+                }
+                
                 localLine.start()
                 line = localLine
 
                 val bytes = audio.pcm
-                val chunkSize = 4096 - (4096 % frameSize)
+                val chunkSize = 8192 
+                
+                val buffer = ByteArray(chunkSize)
 
                 while (!isStopped && currentOffset < bytes.size) {
                     if (isPaused) {
@@ -81,17 +95,18 @@ class PcmAudioPlayer {
 
                     val remaining = bytes.size - currentOffset
                     val writeLen = minOf(chunkSize, remaining)
-                    val aligned = writeLen - (writeLen % frameSize)
-                    if (aligned <= 0) break
-
-                    val written = localLine.write(bytes, currentOffset, aligned)
+                    
+                    System.arraycopy(bytes, currentOffset, buffer, 0, writeLen)
+                    
+                    val written = localLine.write(buffer, 0, writeLen)
                     if (written > 0) {
                         currentOffset += written
                     }
                 }
 
                 localLine.drain()
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                println("Error during playback: ${e.message}")
             } finally {
                 try {
                     localLine?.stop()
@@ -102,6 +117,7 @@ class PcmAudioPlayer {
             }
         }.apply {
             isDaemon = true
+            priority = Thread.MAX_PRIORITY 
             start()
         }
     }
@@ -172,5 +188,22 @@ class PcmAudioPlayer {
     fun isFinished(): Boolean {
         val audio = currentAudio ?: return false
         return currentOffset >= audio.pcm.size
+    }
+    
+    // Volume managment
+    fun setVolume(volume: Float) {
+        this.volume = volume.coerceIn(0f, 1f) 
+        updateVolume()
+    }
+    
+    fun getVolume(): Float = volume
+    
+    private fun updateVolume() {
+        volumeControl?.let { control ->
+            val min = control.minimum
+            val max = control.maximum
+            val gain = min + (max - min) * volume
+            control.value = gain
+        }
     }
 }

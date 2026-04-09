@@ -1,3 +1,4 @@
+// src/main/kotlin/audio/SoundPlayer.kt
 package audio
 import support.FileManagerOpener
 import javax.swing.JFileChooser
@@ -7,7 +8,7 @@ import java.io.File
 class SoundPlayer {
 
     fun reproducirMusica(decodificador: Codek) {
-        FileManagerOpener.openDirectory("/Users/andresdavidparraparra/Music")
+        FileManagerOpener.openDirectory(System.getProperty("user.home"))
         println("buscando musica")
     }
 
@@ -19,7 +20,7 @@ class SoundPlayer {
      * NOT directly from a @Composable function.
      */
     fun seleccionarArchivo(): String? {
-        val chooser = JFileChooser("/Users/andresdavidparraparra/Music")
+        val chooser = JFileChooser(System.getProperty("user.home"))  // Use home directory as default
         chooser.fileSelectionMode = JFileChooser.FILES_ONLY
         chooser.dialogTitle = "Seleccionar archivo de audio"
 
